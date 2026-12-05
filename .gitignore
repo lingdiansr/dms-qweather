@@ -1,0 +1,4 @@
+__pycache__/
+*.py[cod]
+qweather.json
+plugin_settings.json

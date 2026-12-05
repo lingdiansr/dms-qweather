@@ -1,0 +1,14 @@
+{
+  "id": "qweather",
+  "name": "QWeather",
+  "capabilities": ["weather"],
+  "category": "weather",
+  "repo": "file:///home/ldsr/code/Other/dms-qweather",
+  "path": "qweather",
+  "author": "ldsr",
+  "description": "QWeather (和风天气) v1 provider for the DMS weather service. Requires the account API Host and an API Key.",
+  "dependencies": ["python3"],
+  "compositors": ["any"],
+  "distro": ["any"],
+  "requires_dms": ">=2.1.2"
+}
