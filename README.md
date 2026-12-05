@@ -39,12 +39,12 @@ plugin in `qweather/`.
 
 ```bash
 dms registry add qweather-local \
-  file:///home/ldsr/code/Other/dms-qweather
+  https://github.com/lingdiansr/dms-qweather
 dms plugins install qweather
 ```
 
-The `repo` field currently uses the local path above. Replace it with the public
-GitHub URL after pushing, then users can add the repository as a registry.
+The `repo` field points at this GitHub repository, so users can add it directly
+as a registry.
 
 ## Configure
 
