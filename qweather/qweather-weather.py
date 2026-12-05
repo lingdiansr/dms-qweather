@@ -14,8 +14,8 @@ h2a9cf3mhs.xy.qweatherapi.com. This provider uses the API KEY header
 (X-QW-Api-Key); create an API KEY credential in the QWeather project.
 """
 
+import gzip
 import json
-import math
 import os
 import sys
 import urllib.error
@@ -142,6 +142,14 @@ def normalize_base(host):
     return f"{parsed.scheme}://{parsed.netloc or parsed.path}"
 
 
+def decode_body(response):
+    raw = response.read()
+    encoding = (response.headers.get("Content-Encoding") or "").lower()
+    if encoding == "gzip" or raw[:2] == b"\x1f\x8b":
+        raw = gzip.decompress(raw)
+    return raw.decode("utf-8", "replace")
+
+
 def get(base, key, path, params):
     query = urllib.parse.urlencode(params)
     url = f"{base}{path}" + (f"?{query}" if query else "")
@@ -149,15 +157,22 @@ def get(base, key, path, params):
         url,
         headers={
             "Accept": "application/json",
+            "Accept-Encoding": "gzip",
             "X-QW-Api-Key": key,
             "User-Agent": "dms-qweather-weather (+https://github.com/duxlabs-dev/dux-shell)",
         },
     )
     try:
         with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
-            payload = json.load(response)
+            payload = json.loads(decode_body(response))
     except urllib.error.HTTPError as error:
-        body = error.read(512).decode("utf-8", "replace").strip()
+        raw = error.read(1024)
+        if raw[:2] == b"\x1f\x8b":
+            try:
+                raw = gzip.decompress(raw)
+            except OSError:
+                pass
+        body = raw.decode("utf-8", "replace").strip()
         fail(f"QWeather HTTP {error.code}: {body}")
     except (urllib.error.URLError, TimeoutError, ValueError) as error:
         fail(f"QWeather request failed: {error}")
