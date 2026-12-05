@@ -4,20 +4,24 @@
 Reads {"latitude": .., "longitude": ..} on stdin and writes one forecast on
 stdout in the shape the DMS weather service reads.
 
-Credentials, in order: QWEATHER_API_HOST/QWEATHER_API_KEY, the plugin settings
-(API Host / API Key fields in the DMS GUI), then ~/.config/dms/qweather.json:
+Credentials, in order: environment variables, the plugin settings (API Host and
+either an API Key or JWT fields in the DMS GUI), then
+~/.config/dms/qweather.json:
 
     {"api_host": "...", "api_key": "..."}
 
 API Host is the per-account host from the QWeather console, for example
-h2a9cf3mhs.xy.qweatherapi.com. This provider uses the API KEY header
-(X-QW-Api-Key); create an API KEY credential in the QWeather project.
+h2a9cf3mhs.xy.qweatherapi.com. Authentication is either an API KEY credential
+(X-QW-Api-Key) or a JSON Web Token signed with an Ed25519 private key
+(Authorization: Bearer). JWT requires python-cryptography.
 """
 
+import base64
 import gzip
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -106,32 +110,123 @@ def plugin_settings_path():
 
 
 def credentials():
-    host = os.environ.get("QWEATHER_API_HOST")
-    key = os.environ.get("QWEATHER_API_KEY")
-    if host and key:
-        return host, key, DEFAULT_DAYS
-
     settings = read_json(plugin_settings_path()) or {}
     gui = settings.get("qweather") or {}
-    host = host or gui.get("apiHost") or gui.get("api_host")
-    key = key or gui.get("apiKey") or gui.get("api_key")
+    legacy = read_json(CONFIG_PATH) or {}
+
+    def pick(*values):
+        for value in values:
+            if value:
+                return value
+        return None
+
+    host = pick(
+        os.environ.get("QWEATHER_API_HOST"),
+        gui.get("apiHost"),
+        gui.get("api_host"),
+        legacy.get("api_host"),
+        legacy.get("apiHost"),
+    )
+    auth_method = (
+        pick(os.environ.get("QWEATHER_AUTH"), gui.get("authMethod"), "apikey") or "apikey"
+    ).lower()
     try:
-        days = int(gui.get("forecastDays") or DEFAULT_DAYS)
+        days = int(pick(gui.get("forecastDays"), legacy.get("forecastDays"), DEFAULT_DAYS))
     except (TypeError, ValueError):
         days = DEFAULT_DAYS
     days = max(1, min(10, days))
-    if host and key:
-        return host, key, days
-
-    legacy = read_json(CONFIG_PATH) or {}
-    host = host or legacy.get("api_host") or legacy.get("apiHost")
-    key = key or legacy.get("api_key") or legacy.get("apiKey")
-    if host and key:
-        return host, key, DEFAULT_DAYS
 
     if not host:
         fail("missing QWeather API Host: fill it in the plugin settings")
-    fail("missing QWeather API Key: fill it in the plugin settings")
+
+    if auth_method == "jwt":
+        auth = {
+            "method": "jwt",
+            "developer_id": pick(
+                os.environ.get("QWEATHER_JWT_DEVELOPER_ID"),
+                gui.get("jwtDeveloperId"),
+                legacy.get("jwt_developer_id"),
+            ),
+            "project_id": pick(
+                os.environ.get("QWEATHER_JWT_PROJECT_ID"),
+                gui.get("jwtProjectId"),
+                legacy.get("jwt_project_id"),
+            ),
+            "key_id": pick(
+                os.environ.get("QWEATHER_JWT_KEY_ID"),
+                gui.get("jwtKeyId"),
+                legacy.get("jwt_key_id"),
+            ),
+            "private_key": pick(
+                os.environ.get("QWEATHER_JWT_PRIVATE_KEY"),
+                gui.get("jwtPrivateKey"),
+                legacy.get("jwt_private_key"),
+            ),
+        }
+        missing = [
+            label
+            for label, key in (
+                ("Developer ID", "developer_id"),
+                ("Project ID", "project_id"),
+                ("Key ID", "key_id"),
+                ("private key path", "private_key"),
+            )
+            if not auth[key]
+        ]
+        if missing:
+            fail("missing JWT credentials: " + ", ".join(missing))
+        return host, auth, days
+
+    key = pick(
+        os.environ.get("QWEATHER_API_KEY"),
+        gui.get("apiKey"),
+        gui.get("api_key"),
+        legacy.get("api_key"),
+        legacy.get("apiKey"),
+    )
+    if not key:
+        fail("missing QWeather API Key: fill it in the plugin settings, or switch authMethod to jwt")
+    return host, {"method": "apikey", "key": key}, days
+
+
+def make_jwt(auth):
+    try:
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    except ImportError:
+        fail("JWT authentication requires python-cryptography: install python-cryptography")
+
+    path = os.path.expanduser(auth["private_key"])
+    try:
+        with open(path, "rb") as handle:
+            private_key = serialization.load_pem_private_key(handle.read(), password=None)
+    except (OSError, ValueError, TypeError) as error:
+        fail(f"cannot load JWT private key {path}: {error}")
+    if not isinstance(private_key, Ed25519PrivateKey):
+        fail("JWT private key is not an Ed25519 key")
+
+    now = int(time.time())
+    header = {"alg": "EdDSA", "kid": auth["key_id"]}
+    payload = {
+        "iss": auth["developer_id"],
+        "sub": auth["project_id"],
+        "iat": now - 30,
+        "exp": now + 900,
+    }
+
+    def encode(value):
+        data = json.dumps(value, separators=(",", ":")).encode("utf-8")
+        return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+    signing_input = f"{encode(header)}.{encode(payload)}"
+    signature = base64.urlsafe_b64encode(private_key.sign(signing_input.encode("ascii")))
+    return f"{signing_input}.{signature.rstrip(b'=').decode('ascii')}"
+
+
+def auth_headers(auth):
+    if auth["method"] == "jwt":
+        return {"Authorization": f"Bearer {make_jwt(auth)}"}
+    return {"X-QW-Api-Key": auth["key"]}
 
 
 def normalize_base(host):
@@ -150,18 +245,16 @@ def decode_body(response):
     return raw.decode("utf-8", "replace")
 
 
-def get(base, key, path, params):
+def get(base, headers, path, params):
     query = urllib.parse.urlencode(params)
     url = f"{base}{path}" + (f"?{query}" if query else "")
-    request = urllib.request.Request(
-        url,
-        headers={
-            "Accept": "application/json",
-            "Accept-Encoding": "gzip",
-            "X-QW-Api-Key": key,
-            "User-Agent": "dms-qweather-weather (+https://github.com/duxlabs-dev/dux-shell)",
-        },
-    )
+    request_headers = {
+        "Accept": "application/json",
+        "Accept-Encoding": "gzip",
+        "User-Agent": "dms-qweather-weather (+https://github.com/duxlabs-dev/dux-shell)",
+    }
+    request_headers.update(headers)
+    request = urllib.request.Request(url, headers=request_headers)
     try:
         with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
             payload = json.loads(decode_body(response))
@@ -387,22 +480,23 @@ def main():
     except (ValueError, KeyError, TypeError):
         fail("invalid request: expected JSON with latitude and longitude")
 
-    host, key, days = credentials()
+    host, auth, days = credentials()
     base = normalize_base(host)
     if not base:
         fail("invalid QWeather API Host")
+    headers = auth_headers(auth)
 
     params = {"localTime": "true", "lang": "zh"}
-    current = get(base, key, f"/weather/v1/current/{latitude:.2f}/{longitude:.2f}", params)
+    current = get(base, headers, f"/weather/v1/current/{latitude:.2f}/{longitude:.2f}", params)
     hourly = get(
         base,
-        key,
+        headers,
         f"/weather/v1/hourly/{latitude:.2f}/{longitude:.2f}",
         dict(params, hours="24"),
     )
     daily = get(
         base,
-        key,
+        headers,
         f"/weather/v1/daily/{latitude:.2f}/{longitude:.2f}",
         dict(params, days=str(days)),
     )

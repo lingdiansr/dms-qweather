@@ -7,7 +7,7 @@ daily APIs and returns the Open-Meteo shape the DMS weather service consumes.
 ## Features
 
 - Realtime conditions, 24-hour hourly forecast and 3–10 day daily forecast.
-- API Host and API Key are configured in the DMS GUI.
+- API Host and either an API Key or JWT credentials are configured in the DMS GUI.
 - Weather codes are mapped to WMO codes for DMS icons.
 - Sunrise, sunset, moonrise and moonset come from QWeather.
 - Forecast days are adjustable in the settings page.
@@ -15,8 +15,9 @@ daily APIs and returns the Open-Meteo shape the DMS weather service consumes.
 ## Requirements
 
 - DMS / Dux Shell `>= 2.1.2` (weather plugin providers, `weather.plugins` capability).
-- Python 3.9+ (standard library only).
-- A QWeather account with an API Host and an API KEY credential.
+- Python 3.9+.
+- `python-cryptography` only when using JWT authentication.
+- A QWeather account with an API Host and an API KEY or JWT credential.
 
 ## Install
 
@@ -49,17 +50,32 @@ GitHub URL after pushing, then users can add the repository as a registry.
 
 Open **Settings → Plugins → QWeather** and fill in:
 
+- **Authentication** — `API Key` or `JWT`.
 - **API Host** — the account-specific host from the QWeather console, e.g.
   `abcd1234.qweatherapi.com`. Find it under console settings.
-- **API Key** — create an `API KEY` credential in the project.
+- **API Key** — for API Key auth, create an `API KEY` credential in the project.
+- **JWT** — for JWT auth, fill Developer ID (`iss`), Project ID (`sub`), Key ID
+  (`kid`) and the Ed25519 private key path.
 - **Forecast days** — 3–7 on the free subscription; up to 10 on paid plans.
 
 The values are stored in `~/.config/dms/plugin_settings.json` under `qweather`.
 Weather refreshes every 15 minutes by default.
 
-The provider uses `X-QW-Api-Key`. QWeather recommends JWT, but API KEY keeps the
-plugin dependency-free; QWeather plans to limit API KEY daily requests starting
-2027. Create an API KEY credential as a fallback if JWT is preferred elsewhere.
+### JWT setup
+
+```bash
+openssl genpkey -algorithm ED25519 -out ~/.config/dms/qweather-private.pem
+openssl pkey -pubout -in ~/.config/dms/qweather-private.pem \
+  > ~/.config/dms/qweather-public.pem
+```
+
+Upload `qweather-public.pem` as a `JSON Web Token` credential in the QWeather
+project, then fill the Key ID and the other fields in the plugin settings. The
+private key stays local and is used to sign a 15-minute JWT per lookup.
+`python-cryptography` is required for JWT; API Key mode does not need it.
+
+API Key authentication is still supported, but QWeather plans to limit its daily
+requests starting 2027; JWT is the recommended long-term choice.
 
 ## Notes
 
@@ -76,7 +92,7 @@ plugin dependency-free; QWeather plans to limit API KEY daily requests starting
 ```text
 .
 ├── qweather/                    plugin source
-│   ├── QWeatherSettings.qml     API Host / API Key / days settings page
+│   ├── QWeatherSettings.qml     auth, API Host, credentials, days settings
 │   ├── qweather-weather.py      provider command (stdin/stdout JSON)
 │   └── plugin.json              plugin manifest
 ├── plugins/

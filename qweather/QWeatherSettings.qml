@@ -17,10 +17,28 @@ PluginSettings {
 
     StyledText {
         width: parent.width
-        text: "在 dev.qweather.com 创建项目和凭据。API Host 是账号专属地址，在控制台“设置”里查看；API Key 在“项目管理”里创建。"
+        text: "在 dev.qweather.com 创建项目和凭据。API Host 是账号专属地址，在控制台“设置”里查看。JWT 方式还需要把 Ed25519 公钥上传到项目凭据。"
         font.pixelSize: Theme.fontSizeSmall
         color: Theme.surfaceVariantText
         wrapMode: Text.WordWrap
+    }
+
+    SelectionSetting {
+        id: authMethod
+        settingKey: "authMethod"
+        label: "认证方式"
+        description: "API Key 简单；JWT 更安全，也是和风推荐的方式"
+        options: [
+            {
+                label: "API Key",
+                value: "apikey"
+            },
+            {
+                label: "JWT",
+                value: "jwt"
+            }
+        ]
+        defaultValue: "apikey"
     }
 
     StringSetting {
@@ -32,10 +50,47 @@ PluginSettings {
     }
 
     StringSetting {
+        visible: authMethod.value === "apikey"
         settingKey: "apiKey"
         label: "API Key"
-        description: "项目凭据中的 API KEY，必填"
+        description: "项目凭据中的 API KEY"
         placeholder: "请输入 API Key"
+        defaultValue: ""
+    }
+
+    StringSetting {
+        visible: authMethod.value === "jwt"
+        settingKey: "jwtDeveloperId"
+        label: "Developer ID (iss)"
+        description: "控制台“设置”里的开发者 ID，Q 开头"
+        placeholder: "Q12345ABCD"
+        defaultValue: ""
+    }
+
+    StringSetting {
+        visible: authMethod.value === "jwt"
+        settingKey: "jwtProjectId"
+        label: "Project ID (sub)"
+        description: "控制台“项目管理”里的项目 ID"
+        placeholder: "ABCDE23456"
+        defaultValue: ""
+    }
+
+    StringSetting {
+        visible: authMethod.value === "jwt"
+        settingKey: "jwtKeyId"
+        label: "Key ID (kid)"
+        description: "JWT 凭据的 ID"
+        placeholder: "ABCDE12345"
+        defaultValue: ""
+    }
+
+    StringSetting {
+        visible: authMethod.value === "jwt"
+        settingKey: "jwtPrivateKey"
+        label: "私钥路径"
+        description: "Ed25519 PKCS8 PEM 私钥文件；JWT 方式需要 python-cryptography"
+        placeholder: "~/.config/dms/qweather-private.pem"
         defaultValue: ""
     }
 
