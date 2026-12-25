@@ -52,7 +52,8 @@ Open **Settings → Plugins → QWeather** and fill in:
 
 - **Authentication** — `API Key` or `JWT`.
 - **API Host** — the account-specific host from the QWeather console, e.g.
-  `abcd1234.qweatherapi.com`. Find it under console settings.
+  `abcd1234.qweatherapi.com`. Find it under console settings. HTTPS is required;
+  an `http://` host is rejected.
 - **API Key** — for API Key auth, create an `API KEY` credential in the project.
 - **JWT** — for JWT auth, fill Developer ID (`iss`), Project ID (`sub`), Key ID
   (`kid`) and the Ed25519 private key path.
@@ -81,9 +82,12 @@ requests starting 2027; JWT is the recommended long-term choice.
 
 - QWeather reports **sea-level pressure**; the plugin exposes it as DMS
   `surface_pressure`. At high altitude this differs from station pressure.
-- `localTime=true` is requested, so times are the forecast location's local wall
-  clock. Like other DMS providers, the shell renders them on the machine's
-  local clock, which is correct when both are in the same time zone.
+- `localTime=true` is requested, so QWeather returns times on the forecast
+  location's wall clock. DMS displays those wall-clock values as-is; the
+  current-hour highlight, `is_day`, and sunrise/moon calculations assume the
+  machine and the forecast location are in the same time zone. When QWeather
+  includes a UTC offset in its timestamps, the plugin passes it through as
+  `utc_offset_seconds`.
 - Free subscription: 1000 requests/day. One refresh uses three requests
   (current, hourly, daily), so a 15-minute refresh costs about 288/day.
 
@@ -97,6 +101,8 @@ requests starting 2027; JWT is the recommended long-term choice.
 │   └── plugin.json              plugin manifest
 ├── plugins/
 │   └── ldsr-qweather.json       registry metadata
+├── tests/
+│   └── test_qweather_weather.py offline unit tests
 ├── LICENSE
 └── README.md
 ```
@@ -109,6 +115,12 @@ echo '{"latitude":22.55,"longitude":114.07}' | ./qweather/qweather-weather.py
 
 The command reads `{"latitude":..., "longitude":...}` on stdin and writes one
 Open-Meteo-shaped forecast on stdout. Errors go to stderr and exit non-zero.
+
+Run the unit tests without network access:
+
+```bash
+python3 -m unittest discover -s tests -v
+```
 
 ## License
 

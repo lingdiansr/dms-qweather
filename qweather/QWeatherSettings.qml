@@ -99,7 +99,7 @@ PluginSettings {
         label: "逐日预报天数"
         description: "和风免费订阅支持 3–7 天；付费可到 10 天"
         defaultValue: 7
-        minimum: 1
+        minimum: 3
         maximum: 10
         unit: "天"
     }

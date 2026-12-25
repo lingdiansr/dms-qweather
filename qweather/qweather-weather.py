@@ -18,6 +18,7 @@ h2a9cf3mhs.xy.qweatherapi.com. Authentication is either an API KEY credential
 
 import base64
 import gzip
+import http.client
 import json
 import os
 import sys
@@ -25,11 +26,14 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
 CONFIG_PATH = os.environ.get("QWEATHER_CONFIG", os.path.expanduser("~/.config/dms/qweather.json"))
-TIMEOUT = 10
+TIMEOUT = 5
 DEFAULT_DAYS = 7
+ERROR_BODY_LIMIT = 64 * 1024
 
 # QWeather condition.code -> WMO weather code, the codes DMS uses for its icons.
 WMO = {
@@ -104,6 +108,28 @@ def read_json(path):
     return data if isinstance(data, dict) else None
 
 
+def parse_request(data):
+    if not isinstance(data, dict):
+        fail("invalid request: expected JSON with latitude and longitude")
+
+    def coordinate(key, limit):
+        value = data.get(key)
+        if isinstance(value, bool) or value is None:
+            fail("invalid request: expected JSON with latitude and longitude")
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            fail("invalid request: expected JSON with latitude and longitude")
+        if not -limit <= number <= limit:
+            fail("invalid request: latitude or longitude out of range")
+        return number
+
+    return {
+        "latitude": coordinate("latitude", 90),
+        "longitude": coordinate("longitude", 180),
+    }
+
+
 def plugin_settings_path():
     base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
     return os.path.join(base, "dms", "plugin_settings.json")
@@ -134,7 +160,7 @@ def credentials():
         days = int(pick(gui.get("forecastDays"), legacy.get("forecastDays"), DEFAULT_DAYS))
     except (TypeError, ValueError):
         days = DEFAULT_DAYS
-    days = max(1, min(10, days))
+    days = max(3, min(10, days))
 
     if not host:
         fail("missing QWeather API Host: fill it in the plugin settings")
@@ -230,19 +256,52 @@ def auth_headers(auth):
 
 
 def normalize_base(host):
-    host = host.strip().rstrip("/")
+    host = (host or "").strip()
+    if not host:
+        return None
     if "://" not in host:
         host = "https://" + host
     parsed = urllib.parse.urlparse(host)
-    return f"{parsed.scheme}://{parsed.netloc or parsed.path}"
+    if parsed.scheme.lower() != "https" or not parsed.netloc:
+        return None
+    return f"https://{parsed.netloc}"
+
+
+class SameOriginRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        old = urllib.parse.urlparse(req.full_url)
+        new = urllib.parse.urlparse(newurl)
+        if old.scheme != new.scheme or old.netloc != new.netloc:
+            raise urllib.error.URLError(f"refusing QWeather redirect to {newurl}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+OPENER = urllib.request.build_opener(SameOriginRedirectHandler)
 
 
 def decode_body(response):
     raw = response.read()
     encoding = (response.headers.get("Content-Encoding") or "").lower()
     if encoding == "gzip" or raw[:2] == b"\x1f\x8b":
-        raw = gzip.decompress(raw)
+        try:
+            raw = gzip.decompress(raw)
+        except (OSError, EOFError, zlib.error) as error:
+            fail(f"QWeather returned invalid gzip data: {error}")
     return raw.decode("utf-8", "replace")
+
+
+def read_error_body(error):
+    try:
+        raw = error.read(ERROR_BODY_LIMIT)
+    except (OSError, http.client.HTTPException):
+        return ""
+    encoding = (error.headers.get("Content-Encoding") or "").lower() if error.headers else ""
+    if encoding == "gzip" or raw[:2] == b"\x1f\x8b":
+        try:
+            raw = gzip.decompress(raw)
+        except (OSError, EOFError, zlib.error):
+            return ""
+    return raw.decode("utf-8", "replace").strip()
 
 
 def get(base, headers, path, params):
@@ -256,29 +315,53 @@ def get(base, headers, path, params):
     request_headers.update(headers)
     request = urllib.request.Request(url, headers=request_headers)
     try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
+        with OPENER.open(request, timeout=TIMEOUT) as response:
             payload = json.loads(decode_body(response))
     except urllib.error.HTTPError as error:
-        raw = error.read(1024)
-        if raw[:2] == b"\x1f\x8b":
-            try:
-                raw = gzip.decompress(raw)
-            except OSError:
-                pass
-        body = raw.decode("utf-8", "replace").strip()
-        fail(f"QWeather HTTP {error.code}: {body}")
-    except (urllib.error.URLError, TimeoutError, ValueError) as error:
+        fail(f"QWeather HTTP {error.code}: {read_error_body(error)}")
+    except urllib.error.URLError as error:
+        fail(f"QWeather request failed: {error.reason}")
+    except (TimeoutError, OSError, ValueError, http.client.HTTPException) as error:
         fail(f"QWeather request failed: {error}")
     if not isinstance(payload, dict):
         fail("QWeather returned an invalid response")
     return payload
 
 
+def fetch_all(base, headers, latitude, longitude, days):
+    params = {"localTime": "true", "lang": "zh"}
+    jobs = {
+        "current": (
+            f"/weather/v1/current/{latitude:.2f}/{longitude:.2f}",
+            params,
+        ),
+        "hourly": (
+            f"/weather/v1/hourly/{latitude:.2f}/{longitude:.2f}",
+            dict(params, hours="24"),
+        ),
+        "daily": (
+            f"/weather/v1/daily/{latitude:.2f}/{longitude:.2f}",
+            dict(params, days=str(days)),
+        ),
+    }
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        futures = {
+            name: pool.submit(get, base, headers, path, query)
+            for name, (path, query) in jobs.items()
+        }
+        return {name: futures[name].result() for name in ("current", "hourly", "daily")}
+
+
 def parse_time(value):
     if not isinstance(value, str) or not value:
         return None
+    text = value.strip()
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    if len(text) >= 5 and text[-5] in "+-" and text[-4:].isdigit():
+        text = text[:-2] + ":" + text[-2:]
     try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return datetime.fromisoformat(text)
     except ValueError:
         return None
 
@@ -305,8 +388,8 @@ def number(value):
 
 def wmo_code(condition):
     if not isinstance(condition, dict):
-        return None
-    return WMO.get(str(condition.get("code")))
+        return 3
+    return WMO.get(str(condition.get("code")), 3)
 
 
 def astro_by_date(days):
@@ -474,33 +557,27 @@ def build(request, current_payload, hourly, daily):
 
 def main():
     try:
-        request = json.load(sys.stdin)
-        latitude = float(request["latitude"])
-        longitude = float(request["longitude"])
-    except (ValueError, KeyError, TypeError):
+        data = json.load(sys.stdin)
+    except ValueError:
         fail("invalid request: expected JSON with latitude and longitude")
+    request = parse_request(data)
+    latitude = request["latitude"]
+    longitude = request["longitude"]
 
     host, auth, days = credentials()
     base = normalize_base(host)
     if not base:
-        fail("invalid QWeather API Host")
+        fail("invalid QWeather API Host: use the account API Host, e.g. abcd1234.qweatherapi.com")
     headers = auth_headers(auth)
 
-    params = {"localTime": "true", "lang": "zh"}
-    current = get(base, headers, f"/weather/v1/current/{latitude:.2f}/{longitude:.2f}", params)
-    hourly = get(
-        base,
-        headers,
-        f"/weather/v1/hourly/{latitude:.2f}/{longitude:.2f}",
-        dict(params, hours="24"),
+    payloads = fetch_all(base, headers, latitude, longitude, days)
+    print(
+        json.dumps(
+            build(request, payloads["current"], payloads["hourly"], payloads["daily"]),
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
     )
-    daily = get(
-        base,
-        headers,
-        f"/weather/v1/daily/{latitude:.2f}/{longitude:.2f}",
-        dict(params, days=str(days)),
-    )
-    print(json.dumps(build(request, current, hourly, daily), ensure_ascii=False, separators=(",", ":")))
 
 
 if __name__ == "__main__":
