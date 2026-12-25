@@ -1,0 +1,68 @@
+{
+  "API Host": {
+    "API Host": "API Host"
+  },
+  "API Key": {
+    "API Key": "API Key"
+  },
+  "API Key is simple; JWT is more secure and recommended by QWeather": {
+    "API Key is simple; JWT is more secure and recommended by QWeather": "API Key 简单；JWT 更安全，也是和风推荐的方式"
+  },
+  "Account-specific API Host, for example abcd1234.qweatherapi.com (required)": {
+    "Account-specific API Host, for example abcd1234.qweatherapi.com (required)": "账号专属 API Host，例如 abcd1234.qweatherapi.com，必填"
+  },
+  "Authentication": {
+    "Authentication": "认证方式"
+  },
+  "Changes save when you leave a field. Weather uses the new credentials on the next refresh (every 15 minutes by default).": {
+    "Changes save when you leave a field. Weather uses the new credentials on the next refresh (every 15 minutes by default).": "填写后离开输入框即保存。天气会在下一次刷新时使用新凭据（默认 15 分钟一次）。"
+  },
+  "Create a project and credentials at dev.qweather.com. The API Host is account-specific and shown in the console under Settings. For JWT, upload the Ed25519 public key to the project credentials.": {
+    "Create a project and credentials at dev.qweather.com. The API Host is account-specific and shown in the console under Settings. For JWT, upload the Ed25519 public key to the project credentials.": "在 dev.qweather.com 创建项目和凭据。API Host 是账号专属地址，在控制台“设置”里查看。JWT 方式还需要把 Ed25519 公钥上传到项目凭据。"
+  },
+  "Developer ID (iss)": {
+    "Developer ID (iss)": "Developer ID (iss)"
+  },
+  "Developer ID from Settings in the console, starting with Q": {
+    "Developer ID from Settings in the console, starting with Q": "控制台“设置”里的开发者 ID，Q 开头"
+  },
+  "Ed25519 PKCS8 PEM private key file; JWT requires python-cryptography": {
+    "Ed25519 PKCS8 PEM private key file; JWT requires python-cryptography": "Ed25519 PKCS8 PEM 私钥文件；JWT 方式需要 python-cryptography"
+  },
+  "Enter API Key": {
+    "Enter API Key": "请输入 API Key"
+  },
+  "Forecast Days": {
+    "Forecast Days": "逐日预报天数"
+  },
+  "ID of the JWT credential": {
+    "ID of the JWT credential": "JWT 凭据的 ID"
+  },
+  "JWT": {
+    "JWT": "JWT"
+  },
+  "Key ID (kid)": {
+    "Key ID (kid)": "Key ID (kid)"
+  },
+  "Private Key Path": {
+    "Private Key Path": "私钥路径"
+  },
+  "Project ID (sub)": {
+    "Project ID (sub)": "Project ID (sub)"
+  },
+  "Project ID from Project Management in the console": {
+    "Project ID from Project Management in the console": "控制台“项目管理”里的项目 ID"
+  },
+  "QWeather": {
+    "QWeather": "和风天气"
+  },
+  "QWeather free subscriptions support 3–7 days; paid plans up to 10 days": {
+    "QWeather free subscriptions support 3–7 days; paid plans up to 10 days": "和风免费订阅支持 3–7 天；付费可到 10 天"
+  },
+  "The API KEY from the project credentials": {
+    "The API KEY from the project credentials": "项目凭据中的 API KEY"
+  },
+  "days": {
+    "days": "天"
+  }
+}

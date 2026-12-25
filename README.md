@@ -8,6 +8,7 @@ daily APIs and returns the Open-Meteo shape the DMS weather service consumes.
 
 - Realtime conditions, 24-hour hourly forecast and 3–10 day daily forecast.
 - API Host and either an API Key or JWT credentials are configured in the DMS GUI.
+- Settings strings use `I18n.trFor("qweather", ...)` with English source text and a Simplified Chinese (`zh_CN`) translation.
 - Weather codes are mapped to WMO codes for DMS icons.
 - Sunrise, sunset, moonrise and moonset come from QWeather.
 - Reports the location's IANA `timezone` and UTC offset via QWeather's GeoAPI lookup when available.
@@ -103,6 +104,8 @@ requests starting 2027; JWT is the recommended long-term choice.
 ├── qweather/                    plugin source
 │   ├── QWeatherSettings.qml     auth, API Host, credentials, days settings
 │   ├── qweather-weather.py      provider command (stdin/stdout JSON)
+│   ├── translations/
+│   │   └── zh_CN.json           Simplified Chinese settings strings
 │   └── plugin.json              plugin manifest
 ├── plugins/
 │   └── lingdiansr-qweather.json registry metadata

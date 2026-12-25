@@ -4,6 +4,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import tempfile
 import threading
 import unittest
@@ -411,8 +412,7 @@ class QWeatherWeatherTests(unittest.TestCase):
         self.assertEqual(
             registry["description"],
             "QWeather (和风天气) v1 provider for the DMS weather service. "
-            "Requires the account API Host and an API Key or JWT credentials. "
-            "The settings page is currently Chinese-only.",
+            "Requires the account API Host and an API Key or JWT credentials.",
         )
         self.assertEqual(
             registry["dependencies"],
@@ -425,6 +425,23 @@ class QWeatherWeatherTests(unittest.TestCase):
 
         self.assertFalse((ROOT / "plugins" / "ldsr-qweather.json").exists())
         self.assertTrue(os.access(ROOT / "qweather" / "qweather-weather.py", os.X_OK))
+
+    def test_settings_translations_cover_all_trfor_terms(self):
+        qml = (ROOT / "qweather" / "QWeatherSettings.qml").read_text(encoding="utf-8")
+        terms = re.findall(r'I18n\.trFor\("qweather",\s*"([^"]+)"\)', qml)
+        self.assertGreater(len(terms), 0)
+        self.assertIsNone(re.search(r"[\u4e00-\u9fff]", qml))
+
+        translations = json.loads(
+            (ROOT / "qweather" / "translations" / "zh_CN.json").read_text(encoding="utf-8")
+        )
+        for term in terms:
+            self.assertIn(term, translations)
+            self.assertEqual(set(translations[term]), {term})
+            self.assertTrue(translations[term][term])
+        for key, bucket in translations.items():
+            self.assertEqual(set(bucket), {key})
+            self.assertTrue(bucket[key])
 
 
 if __name__ == "__main__":
