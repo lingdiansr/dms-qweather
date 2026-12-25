@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 MODULE_PATH = Path(__file__).resolve().parents[1] / "qweather" / "qweather-weather.py"
+ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("qweather_weather", MODULE_PATH)
 qweather_weather = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(qweather_weather)
@@ -55,6 +56,10 @@ SAMPLE_DAILY = {
         "daytime": {"condition": {"code": "102"}, "precipitation": {"probability": 0.2}},
         "nighttime": {"condition": {"code": "305"}, "precipitation": {"probability": 0.5}},
     }]
+}
+SAMPLE_GEO = {
+    "code": "200",
+    "location": [{"tz": "Asia/Shanghai", "utcOffset": "+08:00"}],
 }
 
 
@@ -115,28 +120,34 @@ class QWeatherWeatherTests(unittest.TestCase):
                 self.assertEqual(ctx.exception.code, 1)
 
     def test_fetch_all_issues_requests_concurrently(self):
-        barrier = threading.Barrier(3, timeout=2)
+        barrier = threading.Barrier(4, timeout=5)
+        seen = {}
 
-        def fake_get(base, headers, path, params):
+        def fake_get(base, headers, path, params, *, required=True):
             barrier.wait()
+            seen[path] = required
             return path
 
         with mock.patch.object(qweather_weather, "get", fake_get):
             result = qweather_weather.fetch_all("https://api.example", {}, 1.0, 2.0, 7)
 
-        self.assertEqual(set(result), {"current", "hourly", "daily"})
+        self.assertEqual(set(result), {"current", "hourly", "daily", "geo"})
         self.assertEqual(result["current"], "/weather/v1/current/1.00/2.00")
         self.assertEqual(result["hourly"], "/weather/v1/hourly/1.00/2.00")
         self.assertEqual(result["daily"], "/weather/v1/daily/1.00/2.00")
+        self.assertEqual(result["geo"], "/geo/v2/city/lookup")
+        self.assertIs(seen["/geo/v2/city/lookup"], False)
 
     def test_main_returns_forecast_and_float_coordinates(self):
-        def fake_get(base, headers, path, params):
+        def fake_get(base, headers, path, params, *, required=True):
             if "/current/" in path:
                 return SAMPLE_CURRENT
             if "/hourly/" in path:
                 return SAMPLE_HOURLY
             if "/daily/" in path:
                 return SAMPLE_DAILY
+            if path == "/geo/v2/city/lookup":
+                return SAMPLE_GEO
             raise AssertionError(path)
 
         stdout = io.StringIO()
@@ -160,6 +171,66 @@ class QWeatherWeatherTests(unittest.TestCase):
         self.assertEqual(forecast["hourly"]["precipitation_probability"], [31])
         self.assertEqual(forecast["daily"]["precipitation_probability_max"], [50])
         self.assertEqual(forecast["utc_offset_seconds"], 28800)
+        self.assertEqual(forecast["timezone"], "Asia/Shanghai")
+
+    def test_main_omits_timezone_when_geo_lookup_is_unavailable(self):
+        def fake_get(base, headers, path, params, *, required=True):
+            if "/current/" in path:
+                return SAMPLE_CURRENT
+            if "/hourly/" in path:
+                return SAMPLE_HOURLY
+            if "/daily/" in path:
+                return SAMPLE_DAILY
+            if path == "/geo/v2/city/lookup":
+                return None
+            raise AssertionError(path)
+
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with mock.patch.object(
+            qweather_weather,
+            "credentials",
+            return_value=("abc.qweatherapi.com", {"method": "apikey", "key": "k"}, 7),
+        ), mock.patch.object(qweather_weather, "get", fake_get), mock.patch.object(
+            qweather_weather.sys,
+            "stdin",
+            io.StringIO('{"latitude":"22.55","longitude":"114.07"}'),
+        ), mock.patch.object(qweather_weather.sys, "stdout", stdout), contextlib.redirect_stderr(stderr):
+            qweather_weather.main()
+
+        forecast = json.loads(stdout.getvalue())
+        self.assertNotIn("timezone", forecast)
+        self.assertIn("current", forecast)
+        self.assertEqual(forecast["utc_offset_seconds"], 28800)
+        self.assertEqual(stderr.getvalue(), "")
+
+    def test_build_uses_geo_offset_when_timestamps_have_no_offset(self):
+        current = dict(SAMPLE_CURRENT, validTime="2024-05-31T11:15")
+        hourly = dict(
+            SAMPLE_HOURLY,
+            hours=[dict(SAMPLE_HOURLY["hours"][0], forecastTime="2024-05-31T11:00")],
+        )
+        forecast = qweather_weather.build(
+            {"latitude": 22.55, "longitude": 114.07},
+            current,
+            hourly,
+            SAMPLE_DAILY,
+            timezone="Asia/Shanghai",
+            fallback_offset=28800,
+        )
+        self.assertEqual(forecast["timezone"], "Asia/Shanghai")
+        self.assertEqual(forecast["utc_offset_seconds"], 28800)
+
+    def test_geo_timezone_and_offset_parsing(self):
+        self.assertEqual(qweather_weather.geo_timezone(SAMPLE_GEO), ("Asia/Shanghai", 28800))
+        self.assertEqual(
+            qweather_weather.geo_timezone({"code": "400", "location": SAMPLE_GEO["location"]}),
+            (None, None),
+        )
+        self.assertEqual(qweather_weather.geo_timezone({"code": "200", "location": []}), (None, None))
+        self.assertEqual(qweather_weather.geo_timezone(None), (None, None))
+        self.assertEqual(qweather_weather.parse_utc_offset("-0500"), -18000)
+        self.assertIsNone(qweather_weather.parse_utc_offset("bad"))
 
     def test_decode_body_handles_gzip_and_rejects_truncated(self):
         response = FakeResponse(
@@ -178,6 +249,16 @@ class QWeatherWeatherTests(unittest.TestCase):
                 qweather_weather.decode_body(truncated)
         self.assertEqual(ctx.exception.code, 1)
         self.assertIn("invalid gzip data", stderr.getvalue())
+
+        self.assertIsNone(
+            qweather_weather.decode_body(
+                FakeResponse(
+                    gzip.compress(b"x" * 5000)[:-4],
+                    {"Content-Encoding": "gzip"},
+                ),
+                required=False,
+            )
+        )
 
     def test_read_error_body_bounds_and_decodes(self):
         error = urllib.error.HTTPError(
@@ -231,6 +312,19 @@ class QWeatherWeatherTests(unittest.TestCase):
         self.assertIn("QWeather request failed: boom", stderr.getvalue())
         self.assertEqual(timeouts, [5])
 
+    def test_get_optional_returns_none_on_transport_error(self):
+        class FakeOpener:
+            def open(self, request, timeout=None):
+                raise urllib.error.URLError("boom")
+
+        stderr = io.StringIO()
+        with mock.patch.object(qweather_weather, "OPENER", FakeOpener()):
+            with contextlib.redirect_stderr(stderr):
+                self.assertIsNone(
+                    qweather_weather.get("https://api.example", {}, "/x", {}, required=False)
+                )
+        self.assertEqual(stderr.getvalue(), "")
+
     def test_credentials_clamps_days_to_three(self):
         with tempfile.TemporaryDirectory() as tmp:
             settings_path = os.path.join(tmp, "plugin_settings.json")
@@ -259,6 +353,39 @@ class QWeatherWeatherTests(unittest.TestCase):
         self.assertEqual(qweather_weather.wmo_code({"code": "777"}), 3)
         self.assertEqual(qweather_weather.wmo_code(None), 3)
         self.assertEqual(qweather_weather.wmo_code({"code": "100"}), 0)
+
+
+    def test_manifest_and_registry_metadata_match_store_contract(self):
+        plugin = json.loads((ROOT / "qweather" / "plugin.json").read_text(encoding="utf-8"))
+        registry = json.loads(
+            (ROOT / "plugins" / "lingdiansr-qweather.json").read_text(encoding="utf-8")
+        )
+
+        self.assertEqual(plugin["id"], "qweather")
+        self.assertEqual(plugin["name"], "QWeather")
+        self.assertEqual(plugin["type"], "weather")
+        self.assertEqual(plugin["capabilities"], ["weather-provider"])
+        self.assertEqual(plugin["requires_dms"], ">=2.1.2")
+        self.assertEqual(plugin["permissions"], ["settings_read", "settings_write", "network"])
+        self.assertEqual(plugin["settings"], "./QWeatherSettings.qml")
+        self.assertEqual(plugin["weather"]["command"], "./qweather-weather.py")
+        self.assertEqual(plugin["weather"]["name"], "和风天气")
+
+        self.assertEqual(registry["id"], plugin["id"])
+        self.assertEqual(registry["name"], plugin["name"])
+        self.assertEqual(registry["capabilities"], ["weather-provider"])
+        self.assertEqual(registry["category"], "weather")
+        self.assertEqual(registry["repo"], "https://github.com/lingdiansr/dms-qweather")
+        self.assertEqual(registry["path"], "qweather")
+        self.assertEqual(registry["requires_dms"], ">=2.1.2")
+        self.assertEqual(registry["license"], "MIT")
+        self.assertEqual(
+            registry["screenshot"],
+            "https://raw.githubusercontent.com/lingdiansr/dms-qweather/main/screenshot.png",
+        )
+
+        self.assertFalse((ROOT / "plugins" / "ldsr-qweather.json").exists())
+        self.assertTrue(os.access(ROOT / "qweather" / "qweather-weather.py", os.X_OK))
 
 
 if __name__ == "__main__":

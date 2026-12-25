@@ -279,13 +279,15 @@ class SameOriginRedirectHandler(urllib.request.HTTPRedirectHandler):
 OPENER = urllib.request.build_opener(SameOriginRedirectHandler)
 
 
-def decode_body(response):
+def decode_body(response, *, required=True):
     raw = response.read()
     encoding = (response.headers.get("Content-Encoding") or "").lower()
     if encoding == "gzip" or raw[:2] == b"\x1f\x8b":
         try:
             raw = gzip.decompress(raw)
         except (OSError, EOFError, zlib.error) as error:
+            if not required:
+                return None
             fail(f"QWeather returned invalid gzip data: {error}")
     return raw.decode("utf-8", "replace")
 
@@ -304,7 +306,7 @@ def read_error_body(error):
     return raw.decode("utf-8", "replace").strip()
 
 
-def get(base, headers, path, params):
+def get(base, headers, path, params, *, required=True):
     query = urllib.parse.urlencode(params)
     url = f"{base}{path}" + (f"?{query}" if query else "")
     request_headers = {
@@ -316,40 +318,64 @@ def get(base, headers, path, params):
     request = urllib.request.Request(url, headers=request_headers)
     try:
         with OPENER.open(request, timeout=TIMEOUT) as response:
-            payload = json.loads(decode_body(response))
+            body = decode_body(response, required=required)
+            if body is None:
+                return None
+            payload = json.loads(body)
     except urllib.error.HTTPError as error:
+        if not required:
+            error.close()
+            return None
         fail(f"QWeather HTTP {error.code}: {read_error_body(error)}")
     except urllib.error.URLError as error:
+        if not required:
+            return None
         fail(f"QWeather request failed: {error.reason}")
     except (TimeoutError, OSError, ValueError, http.client.HTTPException) as error:
+        if not required:
+            return None
         fail(f"QWeather request failed: {error}")
     if not isinstance(payload, dict):
+        if not required:
+            return None
         fail("QWeather returned an invalid response")
     return payload
 
 
 def fetch_all(base, headers, latitude, longitude, days):
     params = {"localTime": "true", "lang": "zh"}
-    jobs = {
-        "current": (
+    jobs = (
+        (
+            "current",
             f"/weather/v1/current/{latitude:.2f}/{longitude:.2f}",
             params,
+            True,
         ),
-        "hourly": (
+        (
+            "hourly",
             f"/weather/v1/hourly/{latitude:.2f}/{longitude:.2f}",
             dict(params, hours="24"),
+            True,
         ),
-        "daily": (
+        (
+            "daily",
             f"/weather/v1/daily/{latitude:.2f}/{longitude:.2f}",
             dict(params, days=str(days)),
+            True,
         ),
-    }
-    with ThreadPoolExecutor(max_workers=3) as pool:
+        (
+            "geo",
+            "/geo/v2/city/lookup",
+            {"location": f"{longitude:.2f},{latitude:.2f}", "number": "1"},
+            False,
+        ),
+    )
+    with ThreadPoolExecutor(max_workers=4) as pool:
         futures = {
-            name: pool.submit(get, base, headers, path, query)
-            for name, (path, query) in jobs.items()
+            name: pool.submit(get, base, headers, path, query, required=required)
+            for name, path, query, required in jobs
         }
-        return {name: futures[name].result() for name in ("current", "hourly", "daily")}
+        return {name: futures[name].result() for name in ("current", "hourly", "daily", "geo")}
 
 
 def parse_time(value):
@@ -364,6 +390,27 @@ def parse_time(value):
         return datetime.fromisoformat(text)
     except ValueError:
         return None
+
+
+def parse_utc_offset(value):
+    if not isinstance(value, str) or not value.strip():
+        return None
+    moment = parse_time(f"2000-01-01T00:00{value.strip()}")
+    if moment is None:
+        return None
+    offset = moment.utcoffset()
+    return int(offset.total_seconds()) if offset is not None else None
+
+
+def geo_timezone(payload):
+    if not isinstance(payload, dict) or str(payload.get("code")) != "200":
+        return None, None
+    locations = payload.get("location")
+    if not isinstance(locations, list) or not locations or not isinstance(locations[0], dict):
+        return None, None
+    raw_timezone = locations[0].get("tz")
+    timezone = raw_timezone.strip() if isinstance(raw_timezone, str) and raw_timezone.strip() else None
+    return timezone, parse_utc_offset(locations[0].get("utcOffset"))
 
 
 def wall_time(value):
@@ -413,7 +460,7 @@ def is_day(time_key, astro):
     return 1 if 6 <= hour < 18 else 0
 
 
-def build(request, current_payload, hourly, daily):
+def build(request, current_payload, hourly, daily, timezone=None, fallback_offset=None):
     latitude = request["latitude"]
     longitude = request["longitude"]
 
@@ -547,9 +594,13 @@ def build(request, current_payload, hourly, daily):
         "hourly": hourly_out,
         "daily": daily_out,
     }
+    if timezone:
+        forecast["timezone"] = timezone
     offset = offset_seconds(current_payload.get("validTime"))
     if offset is None:
         offset = offset_seconds((hourly.get("hours") or [{}])[0].get("forecastTime"))
+    if offset is None:
+        offset = fallback_offset
     if offset is not None:
         forecast["utc_offset_seconds"] = offset
     return forecast
@@ -571,9 +622,17 @@ def main():
     headers = auth_headers(auth)
 
     payloads = fetch_all(base, headers, latitude, longitude, days)
+    timezone, fallback_offset = geo_timezone(payloads["geo"])
     print(
         json.dumps(
-            build(request, payloads["current"], payloads["hourly"], payloads["daily"]),
+            build(
+                request,
+                payloads["current"],
+                payloads["hourly"],
+                payloads["daily"],
+                timezone=timezone,
+                fallback_offset=fallback_offset,
+            ),
             ensure_ascii=False,
             separators=(",", ":"),
         )

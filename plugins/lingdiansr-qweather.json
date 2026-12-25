@@ -2,7 +2,7 @@
   "id": "qweather",
   "name": "QWeather",
   "capabilities": [
-    "weather"
+    "weather-provider"
   ],
   "category": "weather",
   "repo": "https://github.com/lingdiansr/dms-qweather",
@@ -19,5 +19,6 @@
     "any"
   ],
   "requires_dms": ">=2.1.2",
+  "license": "MIT",
   "screenshot": "https://raw.githubusercontent.com/lingdiansr/dms-qweather/main/screenshot.png"
 }

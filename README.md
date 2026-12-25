@@ -10,6 +10,7 @@ daily APIs and returns the Open-Meteo shape the DMS weather service consumes.
 - API Host and either an API Key or JWT credentials are configured in the DMS GUI.
 - Weather codes are mapped to WMO codes for DMS icons.
 - Sunrise, sunset, moonrise and moonset come from QWeather.
+- Reports the location's IANA `timezone` and UTC offset via QWeather's GeoAPI lookup when available.
 - Forecast days are adjustable in the settings page.
 
 ## Requirements
@@ -34,7 +35,7 @@ dms ipc call plugins enable qweather
 
 ### As a local DMS registry
 
-This repository is also a registry: `plugins/ldsr-qweather.json` describes the
+This repository is also a registry: `plugins/lingdiansr-qweather.json` describes the
 plugin in `qweather/`.
 
 ```bash
@@ -85,11 +86,15 @@ requests starting 2027; JWT is the recommended long-term choice.
 - `localTime=true` is requested, so QWeather returns times on the forecast
   location's wall clock. DMS displays those wall-clock values as-is; the
   current-hour highlight, `is_day`, and sunrise/moon calculations assume the
-  machine and the forecast location are in the same time zone. When QWeather
-  includes a UTC offset in its timestamps, the plugin passes it through as
-  `utc_offset_seconds`.
-- Free subscription: 1000 requests/day. One refresh uses three requests
-  (current, hourly, daily), so a 15-minute refresh costs about 288/day.
+  machine and the forecast location are in the same time zone.
+- The plugin sends `timezone` (IANA name) and `utc_offset_seconds` from
+  QWeather's GeoAPI city lookup when available. The lookup is optional: a
+  failure omits `timezone` and falls back to the offset in the weather
+  timestamps, without failing the forecast.
+- Free subscription: 1000 requests/day. One refresh uses four requests
+  (current, hourly, daily, and the GeoAPI timezone lookup), so a 15-minute
+  refresh costs about 384/day when all four succeed; a failed timezone lookup
+  still leaves the three weather requests working.
 
 ## Layout
 
@@ -100,7 +105,7 @@ requests starting 2027; JWT is the recommended long-term choice.
 │   ├── qweather-weather.py      provider command (stdin/stdout JSON)
 │   └── plugin.json              plugin manifest
 ├── plugins/
-│   └── ldsr-qweather.json       registry metadata
+│   └── lingdiansr-qweather.json registry metadata
 ├── tests/
 │   └── test_qweather_weather.py offline unit tests
 ├── LICENSE
