@@ -517,13 +517,10 @@ def build(request, current_payload, hourly, daily, timezone=None, fallback_offse
     if not hourly_out["time"]:
         fail("QWeather returned no hourly forecast")
 
-    # Some accounts start the hourly series at the next hour; keep current in it.
+    # Some accounts start the hourly series at the next hour; align current
+    # with that hour without replacing the observed current readings.
     if current_time is None or current_time[:13] not in {t[:13] for t in hourly_out["time"]}:
         current_time = hourly_out["time"][0]
-        first_hour = (hourly.get("hours") or [{}])[0]
-        condition = first_hour.get("condition") or condition
-        wind = first_hour.get("wind") or wind
-        humidity = first_hour.get("humidity", humidity)
 
     current = {
         "time": current_time,

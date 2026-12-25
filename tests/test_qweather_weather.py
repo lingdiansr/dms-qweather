@@ -221,6 +221,35 @@ class QWeatherWeatherTests(unittest.TestCase):
         self.assertEqual(forecast["timezone"], "Asia/Shanghai")
         self.assertEqual(forecast["utc_offset_seconds"], 28800)
 
+    def test_current_readings_stay_observed_when_hourly_starts_next_hour(self):
+        hourly = {
+            "hours": [
+                dict(
+                    SAMPLE_HOURLY["hours"][0],
+                    forecastTime="2024-05-31T12:00+08:00",
+                )
+            ]
+        }
+        forecast = qweather_weather.build(
+            {"latitude": 22.55, "longitude": 114.07},
+            SAMPLE_CURRENT,
+            hourly,
+            SAMPLE_DAILY,
+        )
+        current = forecast["current"]
+        self.assertEqual(current["time"], "2024-05-31T12:00")
+        self.assertEqual(current["temperature_2m"], 31.71)
+        self.assertEqual(current["apparent_temperature"], 33.64)
+        self.assertEqual(current["relative_humidity_2m"], 69.0)
+        self.assertEqual(current["weather_code"], 2)
+        self.assertEqual(current["surface_pressure"], 1001.5)
+        self.assertEqual(current["wind_speed_10m"], 17.1)
+        self.assertEqual(current["wind_direction_10m"], 226)
+        self.assertEqual(forecast["hourly"]["time"], ["2024-05-31T12:00"])
+        self.assertEqual(forecast["hourly"]["weather_code"], [3])
+        self.assertEqual(forecast["hourly"]["wind_speed_10m"], [12.3])
+        self.assertEqual(forecast["hourly"]["relative_humidity_2m"], [76.0])
+
     def test_geo_timezone_and_offset_parsing(self):
         self.assertEqual(qweather_weather.geo_timezone(SAMPLE_GEO), ("Asia/Shanghai", 28800))
         self.assertEqual(
@@ -379,6 +408,16 @@ class QWeatherWeatherTests(unittest.TestCase):
         self.assertEqual(registry["path"], "qweather")
         self.assertEqual(registry["requires_dms"], ">=2.1.2")
         self.assertEqual(registry["license"], "MIT")
+        self.assertEqual(
+            registry["description"],
+            "QWeather (和风天气) v1 provider for the DMS weather service. "
+            "Requires the account API Host and an API Key or JWT credentials. "
+            "The settings page is currently Chinese-only.",
+        )
+        self.assertEqual(
+            registry["dependencies"],
+            ["python3", "python-cryptography (optional, JWT authentication)"],
+        )
         self.assertEqual(
             registry["screenshot"],
             "https://raw.githubusercontent.com/lingdiansr/dms-qweather/main/screenshot.png",
