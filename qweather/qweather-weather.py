@@ -312,7 +312,7 @@ def get(base, headers, path, params, *, required=True):
     request_headers = {
         "Accept": "application/json",
         "Accept-Encoding": "gzip",
-        "User-Agent": "dms-qweather-weather (+https://github.com/duxlabs-dev/dux-shell)",
+        "User-Agent": "dms-qweather-weather (+https://github.com/lingdiansr/dms-qweather)",
     }
     request_headers.update(headers)
     request = urllib.request.Request(url, headers=request_headers)
